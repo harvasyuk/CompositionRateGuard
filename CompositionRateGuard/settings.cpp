@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <iterator>
 #include <vector>
@@ -66,6 +67,10 @@ namespace crg {
 			? OverlayMode::VisibleTest
 			: OverlayMode::NearInvisible;
 
+		const UINT interval = GetPrivateProfileIntW(
+			L"Guard", L"UpdateInterval", kMinUpdateInterval, iniPath.c_str());
+		settings.updateInterval = std::clamp<unsigned int>(interval, kMinUpdateInterval, kMaxUpdateInterval);
+
 		std::vector<wchar_t> playerPath(kLongPathCapacity);
 		GetPrivateProfileStringW(
 			L"Player", L"Executable", L"", playerPath.data(),
@@ -81,6 +86,10 @@ namespace crg {
 		wchar_t mode[16]{};
 		_snwprintf_s(mode, std::size(mode), _TRUNCATE, L"%d", static_cast<int>(settings.mode));
 		WritePrivateProfileStringW(L"Guard", L"Mode", mode, iniPath.c_str());
+
+		wchar_t interval[16]{};
+		_snwprintf_s(interval, std::size(interval), _TRUNCATE, L"%u", settings.updateInterval);
+		WritePrivateProfileStringW(L"Guard", L"UpdateInterval", interval, iniPath.c_str());
 		WritePrivateProfileStringW(
 			L"Player", L"Executable", settings.playerPath.c_str(), iniPath.c_str());
 	}

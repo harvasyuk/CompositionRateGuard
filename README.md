@@ -17,7 +17,13 @@ The only UI you will see, after starting the app, is the tray menu. Use it to se
 - **Near-invisible 1 x 1 (default):** continuously redraws one pixel in the bottom-right corner of the MPC-HC monitor with alpha 1/255, the lowest nonzero opacity.
 - **Visible test rectangle:** redraws a fully opaque 200 x 40 gradient, making continuous DWM updates easy to verify.
 
-In both modes, a background thread repaints the surface with changing content once per DWM composition pass. It is topmost, click-through, non-activating, absent from Alt+Tab, and active only while MPC-HC is in borderless fullscreen.
+In both modes, a background thread repaints the surface with changing content once per DWM composition pass. It is topmost, click-through, non-activating, absent from Alt+Tab, and active only while MPC-HC is in borderless fullscreen on a display running a fractional (1000/1001) refresh rate such as 23.976, 47.952 or 59.940 Hz.
+
+At integer refresh rates such as 48 or 50 Hz the composition rate has no fraction to lose, so the guard stays idle there and the tray status says so. This matters because the overlay is not free: while it is shown, DWM has to compose the full-screen video on every refresh instead of letting it use independent flip or a hardware overlay plane.
+
+## Update interval
+
+**Update interval** in the tray menu sets how often the surface is changed: on every refresh (the default, and the setting the guard was validated with) or on every 2nd, 3rd or 4th refresh of the player's display. Longer intervals force fewer DWM compositions and use less GPU power. At 47.952 Hz with 23.976 fps video, every 2nd refresh forces roughly one composition per video frame. Whether a longer interval still prevents the fallback has to be tested on each system; leave the guard running and check the log for composition-rate changes.
 
 Fully transparent surfaces can be optimized away by the Windows graphics stack. The default therefore uses the smallest possible nonzero alpha on a single pixel. The visible mode proves that detection, placement, and continuous rendering are working, but it does not by itself prove that the near-invisible surface prevents the composition-rate fallback.
 
@@ -55,7 +61,7 @@ The executable is written to:
 x64\Release\CompositionRateGuard.exe
 ```
 
-The project uses C++17 and links the static MSVC runtime.
+The project uses C++17, links the static MSVC runtime, and uses DXGI to wait for the vertical blank of the player's display.
 
 ## Test
 
@@ -85,7 +91,7 @@ When `guard.log` is larger than 1 MB at startup, it is renamed to `guard.log.old
 - `main.cpp` contains only the Windows entry point.
 - `application.cpp` coordinates lifecycle, timers, the tray menu, and single-instance handoff.
 - `settings.cpp` owns INI persistence and Start with Windows registration.
-- `composition_rate.cpp` queries the DWM composition and refresh rates.
+- `composition_rate.cpp` queries the DWM composition rate and each monitor's exact refresh rate.
 - `mpc_player.cpp` finds, launches, and detects MPC-HC.
 - `overlay.cpp` owns the composition surface, its window procedure, and the render thread.
 - `logging.cpp` owns timestamped file logging.

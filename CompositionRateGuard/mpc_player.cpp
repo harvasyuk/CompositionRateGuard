@@ -260,6 +260,7 @@ namespace crg {
 			best.pid = pid;
 			best.bounds = bounds;
 			best.monitor = monitorInfo.rcMonitor;
+			best.monitorHandle = monitorHandle;
 			best.area = area;
 			best.style = style;
 			best.exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);

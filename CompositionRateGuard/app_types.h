@@ -15,9 +15,14 @@ namespace crg {
 		VisibleTest = 10,
 	};
 
+	// Forced surface updates happen on every Nth vertical blank.
+	inline constexpr unsigned int kMinUpdateInterval = 1;
+	inline constexpr unsigned int kMaxUpdateInterval = 4;
+
 	struct Settings {
 		bool enabled = true;
 		OverlayMode mode = OverlayMode::NearInvisible;
+		unsigned int updateInterval = kMinUpdateInterval;
 		std::wstring playerPath;
 	};
 
@@ -26,6 +31,7 @@ namespace crg {
 		DWORD pid = 0;
 		RECT bounds{};
 		RECT monitor{};
+		HMONITOR monitorHandle = nullptr;
 		long long area = 0;
 		LONG_PTR style = 0;
 		LONG_PTR exStyle = 0;

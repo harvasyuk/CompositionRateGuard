@@ -32,6 +32,8 @@ namespace crg {
 		constexpr UINT kCmdStartWithWindows = 1002;
 		constexpr UINT kCmdNearInvisible = 1010;
 		constexpr UINT kCmdVisibleTest = 1011;
+		// kCmdUpdateInterval + N selects an update on every Nth vertical blank.
+		constexpr UINT kCmdUpdateInterval = 1020;
 		constexpr UINT kCmdExit = 1099;
 
 		enum class DetectionState : int {
@@ -39,6 +41,9 @@ namespace crg {
 			NoPlayerWindow = 1,
 			PlayerWindowed = 2,
 			BorderlessFullscreen = 3,
+			// Borderless fullscreen, but at an integer refresh rate such as 48 or
+			// 50 Hz, which cannot fall back to a lower composition rate.
+			IntegerRefreshRate = 4,
 		};
 
 		HINSTANCE g_instance = nullptr;
@@ -61,6 +66,18 @@ namespace crg {
 		// disabled period starts by logging its initial rate.
 		CompositionRate g_lastLoggedRate;
 		bool g_hasLoggedRate = false;
+		// Refresh rate of the player's monitor, cached until the monitor or the
+		// display configuration changes.
+		HMONITOR g_refreshRateMonitor = nullptr;
+		RefreshRate g_playerRefreshRate;
+
+		const RefreshRate& PlayerRefreshRate(HMONITOR monitor) {
+			if (monitor != g_refreshRateMonitor) {
+				g_refreshRateMonitor = monitor;
+				g_playerRefreshRate = QueryMonitorRefreshRate(monitor);
+			}
+			return g_playerRefreshRate;
+		}
 
 		void SetDetectionState(DetectionState state, const PlayerWindow& player) {
 			if (g_detectionState == state) {
@@ -80,6 +97,13 @@ namespace crg {
 				break;
 			case DetectionState::BorderlessFullscreen:
 				LogPlayerState(player, L"Detection state: borderless fullscreen MPC-HC detected;");
+				break;
+			case DetectionState::IntegerRefreshRate:
+				LogPlayerState(player, L"Detection state: borderless fullscreen MPC-HC detected;");
+				LogFormat(
+					L"Display refresh is %.3f Hz, an integer rate with no fractional composition "
+					L"rate to protect; guard idle.",
+					g_playerRefreshRate.Hz());
 				break;
 			}
 		}
@@ -150,10 +174,21 @@ namespace crg {
 				return;
 			}
 
+			// The fallback turns a 1000/1001 rate into an integer composition rate,
+			// so at 48 or 50 Hz there is nothing to prevent and the overlay would
+			// only cost a DWM composition on every refresh. If the rate cannot be
+			// read, guard anyway.
+			const RefreshRate& refreshRate = PlayerRefreshRate(player.monitorHandle);
+			if (refreshRate.valid && !refreshRate.IsFractionalNtsc()) {
+				SetDetectionState(DetectionState::IntegerRefreshRate, player);
+				g_overlay.Hide();
+				return;
+			}
+
 			// Tray interactions and utility windows must not momentarily tear down the
 			// guard, so MPC-HC does not need to remain the foreground process.
 			SetDetectionState(DetectionState::BorderlessFullscreen, player);
-			g_overlay.ShowFor(player);
+			g_overlay.ShowFor(player, refreshRate);
 		}
 
 		void AddTrayIcon() {
@@ -188,6 +223,12 @@ namespace crg {
 				return g_overlay.IsVisible()
 					? L"Status: guarding borderless fullscreen MPC-HC"
 					: L"Status: borderless fullscreen detected";
+			case DetectionState::IntegerRefreshRate: {
+				static wchar_t text[96]{};
+				_snwprintf_s(text, std::size(text), _TRUNCATE,
+					L"Status: idle, %.3f Hz needs no guard", g_playerRefreshRate.Hz());
+				return text;
+			}
 			default:
 				return L"Status: waiting";
 			}
@@ -241,6 +282,23 @@ namespace crg {
 				L"Visible test rectangle");
 			AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(modeMenu), L"Guard mode");
 
+			HMENU intervalMenu = CreatePopupMenu();
+			for (unsigned int interval = kMinUpdateInterval; interval <= kMaxUpdateInterval; ++interval) {
+				wchar_t label[64]{};
+				if (interval == 1) {
+					wcscpy_s(label, L"Every refresh (default)");
+				}
+				else {
+					_snwprintf_s(label, std::size(label), _TRUNCATE, L"Every %u refreshes", interval);
+				}
+				AppendMenuW(
+					intervalMenu,
+					MF_STRING | (g_settings.updateInterval == interval ? MF_CHECKED : MF_UNCHECKED),
+					kCmdUpdateInterval + interval,
+					label);
+			}
+			AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(intervalMenu), L"Update interval");
+
 			AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 			AppendMenuW(menu, MF_STRING, kCmdExit, L"Exit");
 
@@ -275,6 +333,17 @@ namespace crg {
 				break;
 			}
 			PollPlayer();
+		}
+
+		void SetUpdateInterval(unsigned int interval) {
+			if (g_settings.updateInterval == interval) {
+				return;
+			}
+
+			g_settings.updateInterval = interval;
+			SaveSettings(g_iniPath, g_settings);
+			g_overlay.SetUpdateInterval(interval);
+			LogFormat(L"Update interval changed to every %u refresh(es).", interval);
 		}
 
 		LRESULT CALLBACK ControlWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -316,6 +385,13 @@ namespace crg {
 			case WM_CREATE:
 				SetTimer(hwnd, kPollTimerId, kPollIntervalMs, nullptr);
 				return 0;
+			case WM_DISPLAYCHANGE:
+				// Mode switches change the refresh rate, and topology changes can
+				// replace monitor handles; re-evaluate the player right away.
+				g_refreshRateMonitor = nullptr;
+				g_overlay.OnDisplayChange();
+				PollPlayer();
+				return 0;
 			case WM_TIMER:
 				if (wParam == kPollTimerId) {
 					PollPlayer();
@@ -354,6 +430,13 @@ namespace crg {
 					return 0;
 				case kCmdVisibleTest:
 					SetMode(OverlayMode::VisibleTest);
+					return 0;
+				case kCmdUpdateInterval + 1:
+				case kCmdUpdateInterval + 2:
+				case kCmdUpdateInterval + 3:
+				case kCmdUpdateInterval + 4:
+					static_assert(kMaxUpdateInterval == 4, "Add a case for each interval.");
+					SetUpdateInterval(LOWORD(wParam) - kCmdUpdateInterval);
 					return 0;
 				case kCmdExit:
 					DestroyWindow(hwnd);
@@ -401,7 +484,11 @@ namespace crg {
 				nullptr,
 				g_instance,
 				nullptr);
-			return g_controlWindow != nullptr && g_overlay.Create(g_instance, g_settings.mode);
+			if (g_controlWindow == nullptr) {
+				return false;
+			}
+			g_overlay.SetUpdateInterval(g_settings.updateInterval);
+			return g_overlay.Create(g_instance, g_settings.mode);
 		}
 
 		std::vector<std::wstring> GetMediaArguments() {
